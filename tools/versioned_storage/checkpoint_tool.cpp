@@ -22,7 +22,8 @@ void Usage() {
 	          << "checkpoint_tool restore STORE COMMIT OUTPUT\n"
 	          << "checkpoint_tool read STORE COMMIT OFFSET LENGTH\n"
 	          << "checkpoint_tool inspect STORE COMMIT\n"
-	          << "checkpoint_tool diff STORE BEFORE AFTER\n";
+	          << "checkpoint_tool diff STORE BEFORE AFTER\n"
+	          << "checkpoint_tool resolve STORE BRANCH\n";
 }
 } // namespace
 
@@ -35,12 +36,12 @@ int main(int argc, char *argv[]) {
 		const std::string command = argv[1];
 		const bool valid = (command == "capture" && argc == 6) || (command == "restore" && argc == 5) ||
 		                   (command == "read" && argc == 6) || (command == "inspect" && argc == 4) ||
-		                   (command == "diff" && argc == 5);
+		                   (command == "diff" && argc == 5) || (command == "resolve" && argc == 4);
 		if (!valid) {
 			Usage();
 			return 2;
 		}
-		Store store(argv[2]);
+		Store store(argv[2], command == "capture" ? StoreAccess::READ_WRITE : StoreAccess::READ_ONLY);
 		CheckpointArchive archive(store);
 		if (command == "capture") {
 			const auto timestamp = Number(argv[5]);
@@ -51,6 +52,12 @@ int main(int argc, char *argv[]) {
 			                                 timestamp, "checkpoint_tool", "capture native checkpoint"});
 			store.Advance(argv[4], head, id);
 			std::cout << id << '\n';
+		} else if (command == "resolve") {
+			const auto head = store.Head(argv[3]);
+			if (!head) throw std::runtime_error("unknown branch");
+			// Only typed native checkpoints can be addressed by the filesystem.
+			store.GetCheckpoint(store.GetCommit(*head).root);
+			std::cout << "vcs://archive/" << *head << ".duckdb\n";
 		} else {
 			const auto root = store.GetCommit(argv[3]).root;
 			const auto descriptor = store.GetCheckpoint(root);

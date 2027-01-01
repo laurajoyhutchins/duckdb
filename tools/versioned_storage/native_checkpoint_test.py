@@ -82,6 +82,11 @@ def run_case(directory, block_size):
     a_hash = checksum(source)
     old_sql = queries(source)
     a = tool("capture", archive, source, "main", 1)
+    resolved_before = checksum(archive)
+    pinned_a = tool("resolve", archive, "main")
+    assert pinned_a == f"vcs://archive/{a}.duckdb"
+    tool("resolve", archive, "not-found", reject="unknown branch")
+    assert checksum(archive) == resolved_before
     a_info = json.loads(tool("inspect", archive, a))
     assert a_info["block_size"] == block_size
     assert a_info["file_size"] == len(a_bytes)
@@ -104,6 +109,8 @@ def run_case(directory, block_size):
     new_sql = queries(source)
     assert old_sql != new_sql
     b = tool("capture", archive, source, "main", 3)
+    assert tool("resolve", archive, "main") == f"vcs://archive/{b}.duckdb"
+    assert pinned_a == f"vcs://archive/{a}.duckdb"
     b_info = json.loads(tool("inspect", archive, b))
     diff = json.loads(tool("diff", archive, a, b))
     assert a_info["descriptor"] != b_info["descriptor"]

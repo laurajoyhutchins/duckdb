@@ -6,10 +6,11 @@ CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Werror
 LDLIBS += $(shell pkg-config --libs openssl)
 BUILD ?= build
 .PHONY: test clean
-test: $(BUILD)/store_test $(BUILD)/manifest_test $(BUILD)/checkpoint_test
+test: $(BUILD)/store_test $(BUILD)/manifest_test $(BUILD)/checkpoint_test $(BUILD)/checkpoint_overlay_test
 	$(BUILD)/store_test
 	$(BUILD)/manifest_test
 	$(BUILD)/checkpoint_test
+	$(BUILD)/checkpoint_overlay_test
 $(BUILD)/store_test: store.cpp store.hpp store_test.cpp
 	mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp store_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
@@ -30,3 +31,11 @@ $(BUILD)/checkpoint_tool: store.cpp store.hpp block_manifest.cpp block_manifest.
 $(BUILD)/checkpoint_test: store.cpp store.hpp block_manifest.cpp block_manifest.hpp checkpoint_archive.cpp checkpoint_archive.hpp checkpoint_test.cpp
 	mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp block_manifest.cpp checkpoint_archive.cpp checkpoint_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/checkpoint_overlay_test: store.cpp store.hpp block_manifest.cpp block_manifest.hpp checkpoint_archive.cpp checkpoint_archive.hpp checkpoint_overlay.cpp checkpoint_overlay.hpp checkpoint_overlay_test.cpp
+	mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp block_manifest.cpp checkpoint_archive.cpp checkpoint_overlay.cpp checkpoint_overlay_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-overlay-native
+test-overlay-native: $(BUILD)/checkpoint_overlay_test
+	$(PYTHON) native_overlay_test.py $(BUILD)/checkpoint_overlay_test
