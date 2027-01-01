@@ -174,7 +174,8 @@ sizes 262144 and 16384, captures and restores historical revisions, compares
 full file bytes/SHA-256, reads arbitrary cross-boundary ranges, compares
 all queried table rows, schemas, indexes and views, and attaches restored
 old/new snapshots read-only in one DuckDB connection for joins. It rejects
-WAL sidecars and corrupted/misaligned headers, and tests no-clobber restore.
+WAL sidecars, a live native writer lock and corrupted/misaligned headers,
+and tests no-clobber restore.
 The standalone C++ suite additionally checks descriptor geometry/coverage,
 shrink and every incomplete byte prefix of descriptor/commit/ref publication.
 
