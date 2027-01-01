@@ -26,3 +26,7 @@ recursive-base merge. The test accepts neither a random base nor silent
 history loss. Second-parent ancestry is eligible for fast-forward.
 Keyless overlapping duplicate removal must be materialized as a conflict or
 rejected until an explicit, qualified multiset policy exists.
+
+The shared declaration and exact SQL signatures are now in
+../merge_contract.hpp, ../contract/MERGE.md and ../contract/sql_m4.json.
+Run the inherited `make -C tools/versioned_storage test-contract` gate.

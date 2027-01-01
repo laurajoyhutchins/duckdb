@@ -11,7 +11,7 @@ Tests are intentionally opt-in until implementation; change the default gate
 to required once each milestone qualifies. Require all relevant tests to pass
 against the actual fork before marking a milestone complete.
 
-Proposed SQL API (freeze or revise explicitly before implementation):
+Experimental SQL contract v1 (see ../contract/LOCAL.md and ../contract/sql_m3.json; revise explicitly with tests):
 * Init/open attaches one writable repository as `repo`, default branch main.
 * `vcs_head()`, `vcs_status()`, `vcs_log()`, `vcs_parents(id)`,
   `vcs_branches()` expose structured state. Commit IDs are SHA-256 hex.
@@ -48,3 +48,12 @@ non-finite values and binary bytes), preserve SQL types and distinguish SQL
 NULL from JSON null. Never silently stringify values to compute equality.
 Extension-defined custom types are not covered by this core matrix; reject
 unsupported semantics explicitly, and add type-specific tests before enabling.
+
+## Contract checks
+
+Run `python3 -m unittest discover -s tools/versioned_storage/mvp_tests -p test_contract_spec.py -v`
+with VCS_DUCKDB_LIBRARY set for per-function native registration checks. These
+checks query duckdb_functions() directly, so each missing or wrong SQL
+registration is independently RED instead of being masked by missing init.
+To validate metadata/service/test coverage without a native runtime, run
+`cd tools/versioned_storage/mvp_tests && python3 -m unittest test_contract_spec.ContractSpec -v`.

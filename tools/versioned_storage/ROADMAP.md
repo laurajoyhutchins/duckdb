@@ -352,8 +352,9 @@ exact commit, executed command, result, evidence and remaining deficiencies.
 ### TDD: native writable acceptance target (#5)
 
 `native_working_copy_test.cpp` is a deliberately RED contract with two
-provisional internal host entry points (`MakeWritableVersionedFileSystem` and
-`PublishWorkingCopy`); production definitions do not exist yet. The source
+internal host entry points (`MakeWritableVersionedFileSystem` and
+`PublishWorkingCopy`), declared in [working_copy.hpp](working_copy.hpp); production definitions do not exist yet.
+See [contract/ARCHITECTURE.md](contract/ARCHITECTURE.md) for ownership and durability semantics. The source
 syntax-checks against the fork. The full native link/run is blocked by the
 ongoing engine build and missing implementation, not qualified. Implement the
 actual entry points and explicit test-only durability callbacks; never
@@ -367,12 +368,12 @@ cmake --build build/reldebug --target vcs_native_working_copy_test -j3
 ctest --test-dir build/reldebug -R '^vcs_native_working_' --output-on-failure
 ```
 
-Three independent gates: transactions (both allocation sizes), acknowledged
+Four independent gates: concurrent secondary WAL rotation/replay, transactions (both allocation sizes), acknowledged
 WAL recovery after process exit without destructor and with uncommitted data,
 and real process exits after seven named durability transitions. Each crash
 case requires the actual hook to fire, then reopens the working copy and
 checks exact acknowledged row count/sum, immutable base and branch visibility.
-These tests are the first-pass MVP minimum; later add native secondary-WAL
-concurrent commit, fsync error, resource/policy, and upstream regression cases
+These tests are the first-pass MVP minimum; later add native fsync error,
+resource/policy, and upstream regression cases
 as their implementation paths are developed. Do not weaken intentionally RED
 assertions to compensate for missing implementation.
