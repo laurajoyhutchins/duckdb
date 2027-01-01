@@ -6,6 +6,10 @@ filesystem adapter for historical checkpoints. It is **not** a supported file
 format, writable storage backend, or SQL extension. Normal DuckDB files and
 default builds are unchanged.
 
+**Development handoff and remaining milestones:** [ROADMAP.md](ROADMAP.md).
+Resume at the first unchecked native qualification or implementation gate;
+keep work in its owning stacked PR.
+
 ## Build and qualify
 
 On Linux with a C++17 compiler, make, pkg-config and OpenSSL development
