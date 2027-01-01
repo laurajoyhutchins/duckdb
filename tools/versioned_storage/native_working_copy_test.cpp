@@ -1,7 +1,7 @@
-// RED contract tests for the native writable integration (M2c). No production
-// stubs: the two declared entry points must be implemented before linking.
+// RED contract tests for native writable integration (M2c). The shared
+// working_copy.hpp declares the real entry points; no fake implementations.
 #include "checkpoint_archive.hpp"
-#include "versioned_file_system.hpp"
+#include "working_copy.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 
@@ -17,20 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-namespace duckdb_vcs {
-// Provisional internal host/test contract. Move declarations into the actual
-// writable backend header when implementing. Hooks are test-build-only and
-// must run AFTER the real named durability transition, never simulate success.
-enum class WorkingCopyPhase {
-	WAL_START, BLOCKS_SYNCED, HEADER_SYNCED, WORKING_GENERATION_SYNCED, WAL_FINISHED, COMMIT_SYNCED, REF_SYNCED,
-	WAL_ROTATED_UNLOCKED, SECONDARY_WAL_RENAMED
-};
-using WorkingCopyFaultHook = std::function<void(WorkingCopyPhase)>;
-duckdb::unique_ptr<duckdb::BaseFileSystem> MakeWritableVersionedFileSystem(
-    const std::string &archive, const std::string &branch, WorkingCopyFaultHook hook = {});
-Hash PublishWorkingCopy(duckdb::Connection &connection, const std::string &catalog, const Hash &expected,
-                        uint64_t timestamp, const std::string &author, const std::string &message);
-} // namespace duckdb_vcs
+
 
 namespace {
 namespace fs = std::filesystem;
