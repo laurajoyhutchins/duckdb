@@ -76,3 +76,9 @@ the transfer is blocked the test tries to reset/compact the source from
 an independent writer. Exclusive locking or a busy response is acceptable;
 otherwise the negotiated commit must still exist and the actual fetch must
 finish successfully with the same hash and rows.
+
+The shared declaration and exact SQL signatures are now in
+../remote_contract.hpp, ../contract/REMOTES.md and ../contract/sql_m5.json.
+Run the inherited `make -C tools/versioned_storage test-contract` gate.
+Network framing and on-disk compaction format still require qualified design;
+the ledger freezes semantic boundaries, not a claim that transport exists.

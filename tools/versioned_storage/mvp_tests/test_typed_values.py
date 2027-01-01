@@ -138,6 +138,10 @@ class TypedDiff(RepositoryCase):
         tip = self.commit("swap nulls")
         self.assertEqual(self.q(f"""SELECT json_extract_string(old_row,'$.id') FROM
             vcs_diff({sql(base)},{sql(tip)},'t') ORDER BY 1"""), [("1",),("2",)])
+        self.assertEqual(self.q(f"""SELECT json_extract_string(old_row,'$.id'),
+            list_contains(old_sql_nulls,'v'),list_contains(new_sql_nulls,'v')
+            FROM vcs_diff({sql(base)},{sql(tip)},'t') ORDER BY 1"""),
+            [("1","true","false"),("2","false","true")])
         self.call("vcs_attach", base, "old")
         self.assertEqual(self.q("SELECT id,v IS NULL FROM old.main.t ORDER BY id"), [("1","true"),("2","false")])
         self.assertEqual(self.q("SELECT id,v IS NULL FROM repo.main.t ORDER BY id"), [("1","false"),("2","true")])
