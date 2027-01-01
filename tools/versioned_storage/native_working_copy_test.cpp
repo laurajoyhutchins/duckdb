@@ -5,7 +5,11 @@
 #include "duckdb.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
+#include <thread>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -18,7 +22,8 @@ namespace duckdb_vcs {
 // writable backend header when implementing. Hooks are test-build-only and
 // must run AFTER the real named durability transition, never simulate success.
 enum class WorkingCopyPhase {
-	WAL_START, BLOCKS_SYNCED, HEADER_SYNCED, WORKING_GENERATION_SYNCED, WAL_FINISHED, COMMIT_SYNCED, REF_SYNCED
+	WAL_START, BLOCKS_SYNCED, HEADER_SYNCED, WORKING_GENERATION_SYNCED, WAL_FINISHED, COMMIT_SYNCED, REF_SYNCED,
+	WAL_ROTATED_UNLOCKED, SECONDARY_WAL_RENAMED
 };
 using WorkingCopyFaultHook = std::function<void(WorkingCopyPhase)>;
 duckdb::unique_ptr<duckdb::BaseFileSystem> MakeWritableVersionedFileSystem(
@@ -201,6 +206,89 @@ void CrashAt(WorkingCopyPhase phase) {
 	}
 	Check(fixture.HistoricalSum(fixture.base) == 30, "immutable parent changed after crash");
 }
+// Checkpoint from one connection while another commits to the actual secondary
+// WAL. The hook must be after WALStartCheckpoint returns and the commit lock
+// is released; publication checkpoints may hold the lock and cannot be used.
+void SecondaryWal(WorkingCopyPhase crash_phase, uint64_t block_size, bool crash) {
+	Fixture fixture(block_size);
+	const auto child = fork();
+	Check(child >= 0, "fork secondary WAL");
+	if (child == 0) {
+		alarm(45); // bound lock-order failures without relying on timing for synchronization
+		try {
+			DuckDB db(nullptr);
+			Connection writer(db);
+			std::mutex mutex;
+			std::condition_variable changed;
+			bool rotated = false, release = false;
+			std::atomic<bool> armed {false}, acknowledged {false};
+			fixture.Mount(db, writer, [&](WorkingCopyPhase phase) {
+				if (!armed.load()) {
+					return;
+				}
+				if (phase == WorkingCopyPhase::WAL_ROTATED_UNLOCKED) {
+					std::unique_lock<std::mutex> lock(mutex);
+					rotated = true;
+					changed.notify_all();
+					changed.wait(lock, [&] { return release; });
+				}
+				if (crash && phase == crash_phase && acknowledged.load()) {
+					_exit(86);
+				}
+			});
+			SQL(writer, "SET checkpoint_threshold='1GB'");
+			SQL(writer, "INSERT INTO work.items VALUES (3, 30)"); // main WAL
+			armed = true;
+			std::thread checkpointer([&] {
+				try {
+					Connection checkpoint(db);
+					SQL(checkpoint, "CHECKPOINT work");
+				} catch (...) {
+					_exit(93);
+				}
+			});
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+				changed.wait(lock, [&] { return rotated; });
+			}
+			// This transaction is outside the checkpoint's visibility bound.
+			SQL(writer, "BEGIN");
+			SQL(writer, "UPDATE work.items SET n=21 WHERE id=2");
+			SQL(writer, "INSERT INTO work.items VALUES (4, 40)");
+			SQL(writer, "COMMIT");
+			SQL(writer, "BEGIN");
+			SQL(writer, "INSERT INTO work.items VALUES (5, 500)");
+			SQL(writer, "ROLLBACK");
+			acknowledged = true;
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				release = true;
+			}
+			changed.notify_all();
+			checkpointer.join();
+			_exit(crash ? 92 : 0);
+		} catch (...) {
+			_exit(91);
+		}
+	}
+	int status = 0;
+	Check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+	      WEXITSTATUS(status) == (crash ? 86 : 0), "secondary WAL checkpoint hook/commit failed");
+	Check(fixture.Head() == fixture.base, "secondary WAL checkpoint published a ref");
+	// Reopen twice: recovery must be idempotent even when the secondary WAL
+	// was already renamed to the main WAL before the process died.
+	for (int attempt = 0; attempt < 2; ++attempt) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		fixture.Mount(db, con);
+		Check(Scalar(con, "SELECT count(*) FROM work.items") == 4, "secondary WAL row count");
+		Check(Scalar(con, "SELECT sum(n) FROM work.items") == 101, "secondary WAL lost or duplicated data");
+		Check(Scalar(con, "SELECT n FROM work.items WHERE id=2") == 21, "secondary WAL lost update");
+		Check(Scalar(con, "SELECT count(*) FROM work.items WHERE id=5") == 0, "rollback leaked");
+	}
+	Check(fixture.HistoricalSum(fixture.base) == 30, "secondary WAL modified parent");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -214,7 +302,17 @@ int main(int argc, char **argv) {
 			                   WorkingCopyPhase::WAL_FINISHED, WorkingCopyPhase::COMMIT_SYNCED,
 			                   WorkingCopyPhase::REF_SYNCED}) CrashAt(phase);
 		}
-		Check(which == "all" || which == "transactions" || which == "wal" || which == "crash", "unknown suite");
+		if (which == "secondary-wal" || which == "all") {
+			for (auto size : {16384ULL, 262144ULL}) {
+				SecondaryWal(WorkingCopyPhase::HEADER_SYNCED, size, false);
+				for (auto phase : {WorkingCopyPhase::BLOCKS_SYNCED, WorkingCopyPhase::HEADER_SYNCED,
+				                   WorkingCopyPhase::SECONDARY_WAL_RENAMED, WorkingCopyPhase::WAL_FINISHED}) {
+					SecondaryWal(phase, size, true);
+				}
+			}
+		}
+		Check(which == "all" || which == "transactions" || which == "wal" || which == "crash" ||
+		      which == "secondary-wal", "unknown suite");
 		std::cout << "PASS: native writable working copy " << which << '\n';
 		return 0;
 	} catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
