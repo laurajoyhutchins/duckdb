@@ -190,11 +190,26 @@ void Shrink(const fs::path &path, const fs::path &source, const fs::path &output
 	CHECK(ReadFile(output) == after);
 	std::cout << "PASS: shrinking capture removes only trailing block references; old revision retained\n";
 }
+
+void RejectWalSidecars(const fs::path &path, const fs::path &source) {
+	Store store(path.string());
+	CheckpointArchive archive(store);
+	WriteFile(source, Header(1, 1) + std::string(BLOCK, 'A'));
+	for (const auto &suffix : {".wal", ".checkpoint.wal", ".wal.checkpoint", ".wal.recovery"}) {
+		const auto sidecar = source.string() + suffix;
+		WriteFile(sidecar, "unreplayed WAL");
+		Reject([&] { archive.Capture(source.string()); }, "WAL sidecar");
+		fs::remove(sidecar);
+	}
+	CHECK(store.ChunkCount() == 0);
+}
+
 } // namespace
 
 int main() {
 	try {
 		Temp temp;
+		RejectWalSidecars(temp.path / "wal-store", temp.path / "wal-source");
 		Validate(temp.path / "validation");
 		Recovery(temp.path / "recovery", temp.path / "candidate");
 		Shrink(temp.path / "shrink", temp.path / "source", temp.path / "output");

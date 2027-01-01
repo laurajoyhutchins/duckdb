@@ -1534,3 +1534,13 @@ if(EXISTS ${CMAKE_CONFIG_TEMPLATE} AND EXISTS ${CMAKE_CONFIG_VERSION_TEMPLATE})
           "${PROJECT_BINARY_DIR}/DuckDBConfigVersion.cmake"
     DESTINATION "${INSTALL_CMAKE_DIR}")
 endif()
+
+# Experimental historical checkpoint filesystem, not part of default builds.
+option(DUCKDB_VCS_EXPERIMENTAL "Build the experimental versioned checkpoint filesystem" OFF)
+if(DUCKDB_VCS_EXPERIMENTAL)
+  if(NOT TARGET duckdb)
+    message(FATAL_ERROR "DUCKDB_VCS_EXPERIMENTAL requires the native DuckDB library")
+  endif()
+  enable_testing()
+  add_subdirectory(tools/versioned_storage)
+endif()

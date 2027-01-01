@@ -226,11 +226,46 @@ void Determinism(const fs::path &a, const fs::path &b) {
 	      two.PutCommit({second, {}, 12, "author", "message"}));
 	std::cout << "PASS: independent SHA-256 vector and insertion-order-independent IDs\n";
 }
+
+void ReadOnly(const fs::path &path, const fs::path &missing) {
+	Hash chunk, commit;
+	{
+		Store writer(path.string());
+		chunk = writer.PutChunk("history");
+		commit = writer.PutCommit({chunk, {}, 1, "", ""});
+		writer.Advance("main", std::nullopt, commit);
+		Reject([&] { Store reader(path.string(), StoreAccess::READ_ONLY); }, "lock store");
+	}
+	const auto original = Read(path);
+	{
+		Store first(path.string(), StoreAccess::READ_ONLY);
+		Store second(path.string(), StoreAccess::READ_ONLY);
+		CHECK(first.Head("main") == commit && second.GetChunk(chunk) == "history");
+		Reject([&] { first.PutChunk("history"); }, "read-only");
+		Reject([&] { first.PutChunk("new"); }, "read-only");
+		Reject([&] { first.PutCommit({chunk, {}, 1, "", ""}); }, "read-only");
+		Reject([&] { first.PutManifestNode({}); }, "read-only");
+		Reject([&] { first.PutCheckpoint({}); }, "read-only");
+		Reject([&] { first.Advance("main", commit, commit); }, "read-only");
+		Reject([&] { Store writer(path.string()); }, "lock store");
+	}
+	CHECK(Read(path) == original);
+	Reject([&] { Store reader(missing.string(), StoreAccess::READ_ONLY); }, "open store");
+	CHECK(!fs::exists(missing));
+	Write(path, original + "incomplete");
+	Reject([&] { Store reader(path.string(), StoreAccess::READ_ONLY); }, "incomplete tail");
+	CHECK(Read(path) == original + "incomplete");
+	{ Store repair(path.string()); CHECK(repair.Head("main") == commit); }
+	CHECK(Read(path) == original);
+	std::cout << "PASS: shared read-only access, immutable archive, writer exclusion, no recovery mutation\n";
+}
+
 } // namespace
 
 int main() {
 	try {
 		Temp temp;
+		ReadOnly(temp.path / "read-only", temp.path / "missing");
 		Graph(temp.path / "graph");
 		Recovery(temp.path / "recovery", temp.path / "candidate");
 		ChunkRecovery(temp.path / "chunk", temp.path / "candidate");

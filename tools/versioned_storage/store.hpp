@@ -46,9 +46,11 @@ struct Commit {
 	std::string message;
 };
 
+enum class StoreAccess { READ_WRITE, READ_ONLY };
+
 class Store {
 public:
-	explicit Store(const std::string &path);
+	explicit Store(const std::string &path, StoreAccess access = StoreAccess::READ_WRITE);
 	~Store();
 	Store(const Store &) = delete;
 	Store &operator=(const Store &) = delete;
@@ -70,6 +72,7 @@ public:
 	size_t ManifestNodeCount() const;
 
 private:
+	const StoreAccess access;
 	int fd = -1;
 	bool poisoned = false;
 	// Payloads remain on disk; only locations and manifest/commit metadata are indexed.
@@ -93,6 +96,7 @@ private:
 	void CheckCommit(const Commit &commit) const;
 	void CheckRef(const std::string &branch, const std::optional<Hash> &expected, const Hash &next) const;
 	void CheckHealthy() const;
+	void CheckWritable() const;
 };
 
 } // namespace duckdb_vcs
