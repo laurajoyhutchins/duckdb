@@ -190,6 +190,12 @@ def run_case(directory, block_size):
     probe.write_bytes(a_bytes[:-1])
     tool("capture", archive, probe, "unsafe", 4, reject="geometry")
     assert checksum(source) == b_hash
+    # A live read-write native connection owns a conflicting POSIX lock,
+    # even with no WAL present. Capture must refuse.
+    with duckdb.connect(str(source)) as writer:
+        writer.execute("checkpoint")
+        assert not Path(str(source) + ".wal").exists()
+        tool("capture", archive, source, "unsafe", 4, reject="lock checkpoint source")
     return {
         "block_size": block_size,
         "first_checkpoint_bytes": len(a_bytes),
