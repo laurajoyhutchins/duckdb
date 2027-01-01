@@ -142,6 +142,44 @@ ManifestNode DecodeNode(Reader &reader) {
 	reader.End();
 	return node;
 }
+std::string EncodeCheckpoint(const CheckpointDescriptor &checkpoint) {
+	std::string record = "D";
+	String(record, checkpoint.header);
+	String(record, checkpoint.manifest);
+	U64(record, checkpoint.file_size);
+	U64(record, checkpoint.block_size);
+	U64(record, checkpoint.native_block_count);
+	U64(record, checkpoint.iteration);
+	U64(record, checkpoint.metadata_root);
+	U64(record, checkpoint.free_list);
+	U64(record, checkpoint.active_header);
+	U64(record, checkpoint.main_version);
+	U64(record, checkpoint.storage_version);
+	return record;
+}
+CheckpointDescriptor DecodeCheckpoint(Reader &reader) {
+	CheckpointDescriptor result;
+	result.header = reader.Field();
+	result.manifest = reader.Field();
+	result.file_size = reader.Number();
+	result.block_size = reader.Number();
+	result.native_block_count = reader.Number();
+	result.iteration = reader.Number();
+	result.metadata_root = reader.Number();
+	result.free_list = reader.Number();
+	result.active_header = reader.Number();
+	result.main_version = reader.Number();
+	result.storage_version = reader.Number();
+	reader.End();
+	return result;
+}
+uint64_t LoadLE(const std::string &bytes, size_t offset) {
+	uint64_t result = 0;
+	for (unsigned i = 0; i < 8; ++i) {
+		result |= uint64_t(static_cast<unsigned char>(bytes.at(offset + i))) << (8 * i);
+	}
+	return result;
+}
 std::string EncodeCommit(const Commit &commit) {
 	std::string record = "C";
 	String(record, commit.root);
@@ -229,6 +267,56 @@ void SyncParent(const std::string &path) {
 	close(dir);
 }
 } // namespace
+
+CheckpointDescriptor InspectCheckpointHeader(const std::string &header, uint64_t file_size) {
+	if (header.size() != CHECKPOINT_HEADER_SIZE || file_size < CHECKPOINT_HEADER_SIZE ||
+	    header.substr(8, 4) != "DUCK") {
+		Fail("invalid native DuckDB header");
+	}
+	// DuckDB 2.x unencrypted header layout; see native storage_info.hpp and
+	// single_file_block_manager.cpp. Restrict to the modern layout explicitly.
+	if (LoadLE(header, 20) & 1) {
+		Fail("encrypted native checkpoints are unsupported");
+	}
+	CheckpointDescriptor result;
+	result.main_version = LoadLE(header, 12);
+	if (result.main_version != 999) {
+		Fail("unsupported native main header version");
+	}
+	// Native DuckDB Checksum() for a length divisible by eight; header
+	// payload is 4088 bytes. This is independent of the archive SHA-256.
+	for (size_t offset = 0; offset < CHECKPOINT_HEADER_SIZE; offset += 4096) {
+		uint64_t sum = 5381;
+		for (size_t at = offset + 8; at < offset + 4096; at += 8) {
+			sum ^= LoadLE(header, at) * UINT64_C(0xbf58476d1ce4e5b9);
+		}
+		if (sum != LoadLE(header, offset)) {
+			Fail("native header checksum mismatch");
+		}
+	}
+	result.active_header = LoadLE(header, 4096 + 8) > LoadLE(header, 8192 + 8) ? 1 : 2;
+	const auto at = result.active_header * 4096;
+	result.iteration = LoadLE(header, at + 8);
+	result.metadata_root = LoadLE(header, at + 16);
+	result.free_list = LoadLE(header, at + 24);
+	result.native_block_count = LoadLE(header, at + 32);
+	result.block_size = LoadLE(header, at + 40);
+	result.storage_version = LoadLE(header, at + 56);
+	result.file_size = file_size;
+	if (result.block_size < 16384 || result.block_size > 262144 ||
+	    (result.block_size & (result.block_size - 1)) != 0 ||
+	    (file_size - CHECKPOINT_HEADER_SIZE) % result.block_size != 0 ||
+	    result.native_block_count > (file_size - CHECKPOINT_HEADER_SIZE) / result.block_size) {
+		Fail("invalid native checkpoint geometry");
+	}
+	// These pointers encode the physical block ID in their low 56 bits.
+	for (auto pointer : {result.metadata_root, result.free_list}) {
+		if (pointer != UINT64_MAX && (pointer & UINT64_C(0x00ffffffffffffff)) >= result.native_block_count) {
+			Fail("native metadata pointer outside block count");
+		}
+	}
+	return result;
+}
 
 Store::Store(const std::string &path) {
 	fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -367,9 +455,46 @@ void Store::CheckManifestNode(const ManifestNode &node) const {
 		Fail("non-root manifest node cannot be empty");
 	}
 }
+void Store::CheckCheckpointBlocks(const Hash &node, uint64_t prefix, uint64_t &next,
+                                  uint64_t count, uint64_t block_size) const {
+	const auto &entry = nodes.at(node);
+	for (size_t i = 0; i < entry.children.size(); ++i) {
+		if (!entry.children[i]) {
+			continue;
+		}
+		const auto id = prefix | (static_cast<uint64_t>(i) << (4 * (15 - entry.depth)));
+		if (entry.depth < 15) {
+			CheckCheckpointBlocks(*entry.children[i], id, next, count, block_size);
+		} else {
+			if (id != next || id >= count || chunks.at(*entry.children[i]).length != block_size) {
+				Fail("checkpoint block coverage or length mismatch");
+			}
+			++next;
+		}
+	}
+}
+void Store::CheckCheckpoint(const CheckpointDescriptor &checkpoint) const {
+	const auto hdr = chunks.find(checkpoint.header);
+	const auto root = nodes.find(checkpoint.manifest);
+	if (hdr == chunks.end() || root == nodes.end() || root->second.depth != 0) {
+		Fail("checkpoint header or manifest root missing");
+	}
+	auto expected = InspectCheckpointHeader(GetChunk(checkpoint.header), checkpoint.file_size);
+	expected.header = checkpoint.header;
+	expected.manifest = checkpoint.manifest;
+	if (EncodeCheckpoint(expected) != EncodeCheckpoint(checkpoint)) {
+		Fail("checkpoint descriptor disagrees with native header");
+	}
+	const auto count = (checkpoint.file_size - CHECKPOINT_HEADER_SIZE) / checkpoint.block_size;
+	uint64_t next = 0;
+	CheckCheckpointBlocks(checkpoint.manifest, 0, next, count, checkpoint.block_size);
+	if (next != count) {
+		Fail("checkpoint blocks missing");
+	}
+}
 void Store::CheckCommit(const Commit &commit) const {
 	const auto node = nodes.find(commit.root);
-	const bool valid_root = chunks.count(commit.root) == 1 ||
+	const bool valid_root = chunks.count(commit.root) == 1 || checkpoints.count(commit.root) == 1 ||
 	                        (node != nodes.end() && node->second.depth == 0);
 	if (!ValidHash(commit.root) || !valid_root || commit.parents.size() > 8) {
 		Fail("invalid commit root or parent count");
@@ -407,6 +532,14 @@ void Store::Apply(const std::string &record, uint64_t payload_offset) {
 		auto result = nodes.emplace(id, node);
 		if (!result.second && EncodeNode(result.first->second) != record) {
 			Fail("manifest node hash collision");
+		}
+	} else if (kind == "D") {
+		auto checkpoint = DecodeCheckpoint(reader);
+		CheckCheckpoint(checkpoint);
+		const auto id = Id(record);
+		auto result = checkpoints.emplace(id, checkpoint);
+		if (!result.second && EncodeCheckpoint(result.first->second) != record) {
+			Fail("checkpoint descriptor hash collision");
 		}
 	} else if (kind == "C") {
 		auto commit = DecodeCommit(reader);
@@ -474,6 +607,29 @@ ManifestNode Store::GetManifestNode(const Hash &id) const {
 	const auto it = nodes.find(id);
 	if (it == nodes.end()) {
 		Fail("unknown manifest node");
+	}
+	return it->second;
+}
+Hash Store::PutCheckpoint(const CheckpointDescriptor &checkpoint) {
+	CheckHealthy();
+	CheckCheckpoint(checkpoint);
+	const auto record = EncodeCheckpoint(checkpoint);
+	const auto id = Id(record);
+	const auto it = checkpoints.find(id);
+	if (it != checkpoints.end()) {
+		if (EncodeCheckpoint(it->second) != record) {
+			Fail("checkpoint descriptor hash collision");
+		}
+	} else {
+		Append(record);
+	}
+	return id;
+}
+CheckpointDescriptor Store::GetCheckpoint(const Hash &id) const {
+	CheckHealthy();
+	const auto it = checkpoints.find(id);
+	if (it == checkpoints.end()) {
+		Fail("unknown checkpoint descriptor");
 	}
 	return it->second;
 }

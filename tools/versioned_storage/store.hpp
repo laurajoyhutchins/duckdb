@@ -10,7 +10,7 @@
 
 namespace duckdb_vcs {
 
-// Experimental M0/M1; not a DuckDB file format or public DuckDB API.
+// Experimental M0/M1/M2; not a DuckDB file format or public DuckDB API.
 using Hash = std::string; // lowercase hex SHA-256 of a typed object
 
 // Radix-16 trie node: depth 0 is a root, depth 15 points to data chunks.
@@ -18,6 +18,25 @@ struct ManifestNode {
 	uint8_t depth = 0;
 	std::array<std::optional<Hash>, 16> children;
 };
+
+// Native DuckDB checkpoint image descriptor (unencrypted little-endian format).
+constexpr uint64_t CHECKPOINT_HEADER_SIZE = 3 * 4096;
+struct CheckpointDescriptor {
+	Hash header;
+	Hash manifest;
+	uint64_t file_size = 0;
+	uint64_t block_size = 0;
+	uint64_t native_block_count = 0;
+	uint64_t iteration = 0;
+	uint64_t metadata_root = 0;
+	uint64_t free_list = 0;
+	uint64_t active_header = 0;
+	uint64_t main_version = 0;
+	uint64_t storage_version = 0;
+};
+
+// Parse and check all three native header checksums and file geometry.
+CheckpointDescriptor InspectCheckpointHeader(const std::string &header, uint64_t file_size);
 
 struct Commit {
 	std::string root;
@@ -38,6 +57,8 @@ public:
 	std::string GetChunk(const Hash &id) const;
 	Hash PutManifestNode(const ManifestNode &node);
 	ManifestNode GetManifestNode(const Hash &id) const;
+	Hash PutCheckpoint(const CheckpointDescriptor &checkpoint);
+	CheckpointDescriptor GetCheckpoint(const Hash &id) const;
 	Hash PutCommit(const Commit &commit);
 	Commit GetCommit(const Hash &id) const;
 	std::optional<Hash> Head(const std::string &branch) const;
@@ -59,12 +80,16 @@ private:
 	std::map<Hash, ChunkLocation> chunks;
 	std::map<Hash, Commit> commits;
 	std::map<Hash, ManifestNode> nodes;
+	std::map<Hash, CheckpointDescriptor> checkpoints;
 	std::map<std::string, Hash> refs;
 
 	void Recover();
 	void Append(const std::string &record);
 	void Apply(const std::string &record, uint64_t payload_offset);
 	void CheckManifestNode(const ManifestNode &node) const;
+	void CheckCheckpoint(const CheckpointDescriptor &checkpoint) const;
+	void CheckCheckpointBlocks(const Hash &node, uint64_t prefix, uint64_t &next,
+	                           uint64_t count, uint64_t block_size) const;
 	void CheckCommit(const Commit &commit) const;
 	void CheckRef(const std::string &branch, const std::optional<Hash> &expected, const Hash &next) const;
 	void CheckHealthy() const;

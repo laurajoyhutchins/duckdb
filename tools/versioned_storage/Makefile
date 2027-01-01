@@ -1,4 +1,4 @@
-# Standalone M0/M1 qualification; no change to the normal DuckDB build.
+# Standalone M0/M1/M2 qualification; no change to the normal DuckDB build.
 CXX ?= c++
 CPPFLAGS += $(shell pkg-config --cflags openssl)
 CXXFLAGS ?= -O2 -g
@@ -6,9 +6,10 @@ CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Werror
 LDLIBS += $(shell pkg-config --libs openssl)
 BUILD ?= build
 .PHONY: test clean
-test: $(BUILD)/store_test $(BUILD)/manifest_test
+test: $(BUILD)/store_test $(BUILD)/manifest_test $(BUILD)/checkpoint_test
 	$(BUILD)/store_test
 	$(BUILD)/manifest_test
+	$(BUILD)/checkpoint_test
 $(BUILD)/store_test: store.cpp store.hpp store_test.cpp
 	mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp store_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
@@ -17,3 +18,15 @@ $(BUILD)/manifest_test: store.cpp store.hpp block_manifest.cpp block_manifest.hp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp block_manifest.cpp manifest_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
 clean:
 	rm -rf $(BUILD)
+
+# Native qualification uses an independently supplied DuckDB Python wheel.
+PYTHON ?= python3
+.PHONY: test-native
+test-native: $(BUILD)/checkpoint_tool
+	$(PYTHON) native_checkpoint_test.py $(BUILD)/checkpoint_tool
+$(BUILD)/checkpoint_tool: store.cpp store.hpp block_manifest.cpp block_manifest.hpp checkpoint_archive.cpp checkpoint_archive.hpp checkpoint_tool.cpp
+	mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp block_manifest.cpp checkpoint_archive.cpp checkpoint_tool.cpp $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/checkpoint_test: store.cpp store.hpp block_manifest.cpp block_manifest.hpp checkpoint_archive.cpp checkpoint_archive.hpp checkpoint_test.cpp
+	mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) store.cpp block_manifest.cpp checkpoint_archive.cpp checkpoint_test.cpp $(LDFLAGS) $(LDLIBS) -o $@
