@@ -39,3 +39,13 @@ $(BUILD)/checkpoint_overlay_test: store.cpp store.hpp block_manifest.cpp block_m
 .PHONY: test-overlay-native
 test-overlay-native: $(BUILD)/checkpoint_overlay_test
 	$(PYTHON) native_overlay_test.py $(BUILD)/checkpoint_overlay_test
+
+# Declaration and signature-ledger checks: no native link or VCS impl needed.
+# Each downstream milestone adds its own check_*.cpp and SQL ledger.
+.PHONY: test-contract
+test-contract:
+	@set -e; for source in contract/check_*.cpp; do \
+		echo "Checking $$source"; \
+		$(CXX) -std=c++17 -I. -I../../src/include -I../../third_party/fmt/include -fsyntax-only $$source; \
+	done
+	cd mvp_tests && PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest test_contract_spec.ContractSpec -v
