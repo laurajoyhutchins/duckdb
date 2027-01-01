@@ -31,3 +31,20 @@ This is an acceptance boundary, not an implementation prescription. Add
 engine unit tests for individual algorithms and the canonical typed-value
 matrix as implementation decisions become concrete. Do not loosen the tests
 to make incomplete features look green.
+
+## Typed-value qualification
+
+`test_typed_values.py` generates one independent repository test per core
+SQL type/edge case. The oracle uses native SQL typed `IS DISTINCT FROM`,
+not string equality. Each case checks unchanged, changed, value-to-NULL,
+NULL-to-value and NULL-to-NULL rows, both native historical snapshots, and
+the lossless typed projection of diff payloads. Explicit tests additionally
+cover composite key boundaries, collations, nested NULL versus empty,
+and JSON null versus SQL NULL. The separate oracle smoke test executes all
+input DDL/DML without any VCS function.
+
+For JSON payloads use lossless encodings (e.g. exact integer/decimal digits,
+non-finite values and binary bytes), preserve SQL types and distinguish SQL
+NULL from JSON null. Never silently stringify values to compute equality.
+Extension-defined custom types are not covered by this core matrix; reject
+unsupported semantics explicitly, and add type-specific tests before enabling.
