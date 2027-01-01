@@ -348,3 +348,31 @@ create a distinct later PR only when it warrants its own architectural review.
 Do not check an item simply because code compiles, an external-wheel restore
 works or an earlier implementation exists. Update the milestone status with the
 exact commit, executed command, result, evidence and remaining deficiencies.
+
+### TDD: native writable acceptance target (#5)
+
+`native_working_copy_test.cpp` is a deliberately RED contract with two
+provisional internal host entry points (`MakeWritableVersionedFileSystem` and
+`PublishWorkingCopy`); production definitions do not exist yet. The source
+syntax-checks against the fork. The full native link/run is blocked by the
+ongoing engine build and missing implementation, not qualified. Implement the
+actual entry points and explicit test-only durability callbacks; never
+replace callbacks with simulated success. The read-only target remains
+independent and default builds do not execute RED tests.
+
+```sh
+cmake -S . -B build/reldebug -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DDUCKDB_VCS_EXPERIMENTAL=ON -DDUCKDB_VCS_MVP_TESTS=ON
+cmake --build build/reldebug --target vcs_native_working_copy_test -j3
+ctest --test-dir build/reldebug -R '^vcs_native_working_' --output-on-failure
+```
+
+Three independent gates: transactions (both allocation sizes), acknowledged
+WAL recovery after process exit without destructor and with uncommitted data,
+and real process exits after seven named durability transitions. Each crash
+case requires the actual hook to fire, then reopens the working copy and
+checks exact acknowledged row count/sum, immutable base and branch visibility.
+These tests are the first-pass MVP minimum; later add native secondary-WAL
+concurrent commit, fsync error, resource/policy, and upstream regression cases
+as their implementation paths are developed. Do not weaken intentionally RED
+assertions to compensate for missing implementation.
