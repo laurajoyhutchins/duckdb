@@ -318,8 +318,10 @@ CheckpointDescriptor InspectCheckpointHeader(const std::string &header, uint64_t
 	return result;
 }
 
-Store::Store(const std::string &path) {
-	fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+Store::Store(const std::string &path, StoreAccess access) : access(access) {
+	const bool readonly = access == StoreAccess::READ_ONLY;
+	const int flags = readonly ? O_RDONLY | O_NONBLOCK : O_RDWR | O_CREAT;
+	fd = open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0) {
 		IoError("open store");
 	}
@@ -331,18 +333,20 @@ Store::Store(const std::string &path) {
 		if (!S_ISREG(info.st_mode)) {
 			Fail("store is not a regular file");
 		}
-		if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		if (flock(fd, (readonly ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
 			IoError("lock store");
 		}
 		if (fstat(fd, &info) != 0) {
 			IoError("stat locked store");
 		}
-		if (info.st_size == 0) {
+		if (!readonly && info.st_size == 0) {
 			WriteAll(fd, FILE_MAGIC);
 			Sync(fd);
 		}
 		Recover();
-		SyncParent(path);
+		if (!readonly) {
+			SyncParent(path);
+		}
 	} catch (...) {
 		close(fd);
 		fd = -1;
@@ -357,6 +361,12 @@ Store::~Store() {
 void Store::CheckHealthy() const {
 	if (poisoned) {
 		Fail("store requires reopen after failed append");
+	}
+}
+void Store::CheckWritable() const {
+	CheckHealthy();
+	if (access == StoreAccess::READ_ONLY) {
+		Fail("store is read-only");
 	}
 }
 void Store::Recover() {
@@ -397,6 +407,9 @@ void Store::Recover() {
 		offset += frame_size;
 	}
 	if (offset != size) {
+		if (access == StoreAccess::READ_ONLY) {
+			Fail("incomplete tail: reopen with a writer to recover");
+		}
 		if (ftruncate(fd, static_cast<off_t>(offset)) != 0) {
 			IoError("truncate incomplete tail");
 		}
@@ -404,7 +417,7 @@ void Store::Recover() {
 	}
 }
 void Store::Append(const std::string &record) {
-	CheckHealthy();
+	CheckWritable();
 	if (record.empty() || record.size() > MAX_RECORD) {
 		Fail("record too large or empty");
 	}
@@ -562,7 +575,7 @@ void Store::Apply(const std::string &record, uint64_t payload_offset) {
 	}
 }
 Hash Store::PutChunk(const std::string &bytes) {
-	CheckHealthy();
+	CheckWritable();
 	if (bytes.size() >= MAX_RECORD) {
 		Fail("chunk too large");
 	}
@@ -588,7 +601,7 @@ std::string Store::GetChunk(const Hash &id) const {
 	return data;
 }
 Hash Store::PutManifestNode(const ManifestNode &node) {
-	CheckHealthy();
+	CheckWritable();
 	CheckManifestNode(node);
 	const auto record = EncodeNode(node);
 	const auto id = Id(record);
@@ -611,7 +624,7 @@ ManifestNode Store::GetManifestNode(const Hash &id) const {
 	return it->second;
 }
 Hash Store::PutCheckpoint(const CheckpointDescriptor &checkpoint) {
-	CheckHealthy();
+	CheckWritable();
 	CheckCheckpoint(checkpoint);
 	const auto record = EncodeCheckpoint(checkpoint);
 	const auto id = Id(record);
@@ -634,7 +647,7 @@ CheckpointDescriptor Store::GetCheckpoint(const Hash &id) const {
 	return it->second;
 }
 Hash Store::PutCommit(const Commit &commit) {
-	CheckHealthy();
+	CheckWritable();
 	CheckCommit(commit);
 	const auto record = EncodeCommit(commit);
 	const auto id = Id(record);
@@ -658,7 +671,7 @@ std::optional<Hash> Store::Head(const std::string &branch) const {
 	return it == refs.end() ? std::nullopt : std::optional<Hash>(it->second);
 }
 void Store::Advance(const std::string &branch, const std::optional<Hash> &expected, const Hash &next) {
-	CheckHealthy();
+	CheckWritable();
 	CheckRef(branch, expected, next);
 	std::string record = "R";
 	String(record, branch);

@@ -1,9 +1,10 @@
-# Experimental versioned storage — M0/M1/M2 checkpoint bridge
+# Experimental versioned storage — M0/M1/M2 checkpoint bridge and M2b historical reads
 
-This is a standalone C++17 storage experiment for the DuckDB fork. It is
-**not** a DuckDB storage backend, SQL extension, or supported file format.
-Normal DuckDB files and builds are unchanged. A later milestone will adapt
-this interface to DuckDB's BlockManager and checkpoint roots.
+This is an experimental C++17 storage implementation for the DuckDB fork.
+It includes a standalone checkpoint archive and an opt-in native read-only
+filesystem adapter for historical checkpoints. It is **not** a supported file
+format, writable storage backend, or SQL extension. Normal DuckDB files and
+default builds are unchanged.
 
 ## Build and qualify
 
@@ -34,11 +35,14 @@ facilities and platform filesystem abstractions.
   are written independently of branch publication, so a failed publication
   can leave unreachable objects. Complete commits never reference a
   missing root or parent.
-* One exclusive opener at a time (including readers) via POSIX advisory
-  file locking. No separate lock file. Cooperating processes must not
-  replace, rename or truncate an open file. Not thread-safe.
+* Writers take an exclusive POSIX advisory lock; explicit read-only openers
+  take shared locks without creating or modifying the archive. Readers and
+  writers exclude one another. No separate lock file. Cooperating processes
+  must not replace, rename or truncate an open file. Read-only instances
+  permit concurrent const reads; writer instances are not thread-safe.
 * Recovery replays verified records in order, truncates an incomplete final
-  frame, rejects complete corrupt frames or invalid references, and
+  frame (writers only; read-only opens reject incomplete tails), rejects
+  complete corrupt frames or invalid references, and
   refuses unknown file magic. An incomplete initial file header fails closed.
   An I/O error during append poisons the handle; reopen and inspect refs
   before retrying. A failed sync may have persisted a complete frame.
@@ -204,3 +208,60 @@ M2 checkpoint bridge adds typed descriptors and qualifies native restored
 checkpoints; integrating a revision-aware native block/file manager for
 direct archive reads remains the M2 follow-up. Before production qualification, add crash/fault injection
 beyond byte truncation and run the upstream DuckDB test suite.
+
+
+## M2b: native read-only historical filesystem (experimental)
+
+Build with the complete native DuckDB checkout and OpenSSL development files:
+
+    cmake -S . -B build/reldebug -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDUCKDB_VCS_EXPERIMENTAL=ON
+    cmake --build build/reldebug --target vcs_native_history_test -j3
+    ctest --test-dir build/reldebug -R '^vcs_native_history_test$' --output-on-failure
+
+Applications link `duckdb_vcs_history`, then explicitly register an already
+existing local archive using the host C++ API:
+
+```cpp
+#include "duckdb.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "versioned_file_system.hpp"
+
+// db is a live DuckDB instance. Host code chooses the trusted local archive.
+duckdb::VirtualFileSystem::Get(*db.instance).RegisterSubSystem(
+    duckdb_vcs::MakeVersionedFileSystem("/path/to/archive.dvcs"));
+```
+
+After registration, the normal SQL attach path can address immutable commits:
+
+```sql
+ATTACH 'vcs://archive/<full-lowercase-64-character-commit-id>.duckdb'
+    AS old_revision (READ_ONLY);
+SELECT * FROM old_revision.main.some_table;
+```
+
+The virtual namespace exposes a single host-selected archive per registered
+filesystem; it never interprets a URI as a host filesystem path. Commit IDs
+are resolved to typed checkpoint descriptors. All canonical header and block
+reads go through the existing native `SingleFileBlockManager` and its
+`DatabaseHandle`, then the versioned filesystem and Merkle map. Positional
+reads do not change each handle's sequential cursor. Metadata is indexed when
+the archive is opened; payloads are fetched and checked on demand, with no
+restored DuckDB file. Archive open still scans and verifies all frames.
+
+The read-only store refuses mutation, including deduplicated writes, and
+requires explicit writer recovery for torn tails. Shared locks are held for
+the registered filesystem's lifetime, so multiple readers can coexist but
+writers cannot publish until all readers close. Native capture refuses all
+known WAL sidecars (`.wal`, `.wal.checkpoint`, `.wal.recovery`, and the legacy
+`.checkpoint.wal`). No writable overlays, in-engine capture, automatic
+checkpoint publication, branch resolution, or logical merge are implemented.
+Only buffered I/O and the existing unencrypted native checkpoint format are
+supported; memory mapping/direct I/O are not supported. This is an opt-in
+Linux prototype, not a sandbox for untrusted SQL or archive content.
+
+The native integration test constructs two real databases at different
+block sizes, captures two revisions for each, removes the source database,
+checks direct byte-range reads, concurrent read consistency, both historical
+SQL catalogs and their cross-revision join, and checks that the archive bytes
+and directory remain unchanged. The standalone tests also cover shared
+read-only opening and current WAL-sidecar rejection.

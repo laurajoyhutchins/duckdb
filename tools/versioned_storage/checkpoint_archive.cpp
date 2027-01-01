@@ -41,7 +41,7 @@ struct stat Stat(int fd) {
 	return info;
 }
 void NoWal(const std::string &path) {
-	for (const auto &suffix : {".wal", ".checkpoint.wal"}) {
+	for (const auto &suffix : {".wal", ".checkpoint.wal", ".wal.checkpoint", ".wal.recovery"}) {
 		struct stat info {};
 		if (lstat((path + suffix).c_str(), &info) == 0) {
 			throw std::runtime_error("checkpoint WAL sidecar exists; close and checkpoint database first");
