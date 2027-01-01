@@ -108,6 +108,40 @@ bool ValidBranch(const std::string &name) {
 	       name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./") ==
 	           std::string::npos;
 }
+// Canonical encoding: type M, depth, little-endian occupancy bitmap, then
+// fixed-width ASCII child IDs in ascending slot order.
+std::string EncodeNode(const ManifestNode &node) {
+	uint16_t bitmap = 0;
+	for (size_t i = 0; i < node.children.size(); ++i) {
+		if (node.children[i]) {
+			bitmap |= static_cast<uint16_t>(1u << i);
+		}
+	}
+	std::string record = "M";
+	record += static_cast<char>(node.depth);
+	record += static_cast<char>(bitmap & 255);
+	record += static_cast<char>(bitmap >> 8);
+	for (const auto &child : node.children) {
+		if (child) {
+			record += *child;
+		}
+	}
+	return record;
+}
+ManifestNode DecodeNode(Reader &reader) {
+	ManifestNode node;
+	node.depth = static_cast<uint8_t>(reader.Take(1)[0]);
+	const auto bitmap_bytes = reader.Take(2);
+	const auto bitmap = static_cast<uint16_t>(static_cast<unsigned char>(bitmap_bytes[0])) |
+	                    static_cast<uint16_t>(static_cast<unsigned char>(bitmap_bytes[1]) << 8);
+	for (size_t i = 0; i < node.children.size(); ++i) {
+		if (bitmap & (1u << i)) {
+			node.children[i] = reader.Take(HASH_SIZE);
+		}
+	}
+	reader.End();
+	return node;
+}
 std::string EncodeCommit(const Commit &commit) {
 	std::string record = "C";
 	String(record, commit.root);
@@ -271,7 +305,7 @@ void Store::Recover() {
 		if (Digest(record) != ReadAt(fd, offset + HEADER_SIZE + length, DIGEST_SIZE)) {
 			Fail("frame checksum mismatch");
 		}
-		Apply(record);
+		Apply(record, offset + HEADER_SIZE);
 		offset += frame_size;
 	}
 	if (offset != size) {
@@ -291,21 +325,53 @@ void Store::Append(const std::string &record) {
 	header += Digest(header);
 	const auto checksum = Digest(record);
 	try {
-		if (lseek(fd, 0, SEEK_END) < 0) {
+		const auto offset = lseek(fd, 0, SEEK_END);
+		if (offset < 0) {
 			IoError("seek store");
 		}
 		WriteAll(fd, header);
 		WriteAll(fd, record);
 		WriteAll(fd, checksum);
 		Sync(fd);
-		Apply(record);
+		Apply(record, static_cast<uint64_t>(offset) + HEADER_SIZE);
 	} catch (...) {
 		poisoned = true;
 		throw;
 	}
 }
+void Store::CheckManifestNode(const ManifestNode &node) const {
+	if (node.depth > 15) {
+		Fail("invalid manifest depth");
+	}
+	bool occupied = false;
+	for (const auto &child : node.children) {
+		if (!child) {
+			continue;
+		}
+		occupied = true;
+		if (!ValidHash(*child)) {
+			Fail("invalid manifest child hash");
+		}
+		if (node.depth == 15) {
+			if (chunks.count(*child) != 1) {
+				Fail("manifest leaf references missing data chunk");
+			}
+		} else {
+			const auto it = nodes.find(*child);
+			if (it == nodes.end() || it->second.depth != node.depth + 1) {
+				Fail("manifest child missing or wrong depth");
+			}
+		}
+	}
+	if (!occupied && node.depth != 0) {
+		Fail("non-root manifest node cannot be empty");
+	}
+}
 void Store::CheckCommit(const Commit &commit) const {
-	if (!ValidHash(commit.root) || chunks.count(commit.root) != 1 || commit.parents.size() > 8) {
+	const auto node = nodes.find(commit.root);
+	const bool valid_root = chunks.count(commit.root) == 1 ||
+	                        (node != nodes.end() && node->second.depth == 0);
+	if (!ValidHash(commit.root) || !valid_root || commit.parents.size() > 8) {
 		Fail("invalid commit root or parent count");
 	}
 	std::map<Hash, bool> seen;
@@ -325,15 +391,22 @@ void Store::CheckRef(const std::string &branch, const std::optional<Hash> &expec
 		Fail("stale branch expectation");
 	}
 }
-void Store::Apply(const std::string &record) {
+void Store::Apply(const std::string &record, uint64_t payload_offset) {
 	Reader reader(record);
 	const auto kind = reader.Take(1);
 	if (kind == "B") {
 		const auto id = Id(record);
-		const auto bytes = record.substr(1);
-		auto result = chunks.emplace(id, bytes);
-		if (!result.second && result.first->second != bytes) {
+		auto result = chunks.emplace(id, ChunkLocation {payload_offset + 1, record.size() - 1});
+		if (!result.second && GetChunk(id) != record.substr(1)) {
 			Fail("chunk hash collision");
+		}
+	} else if (kind == "M") {
+		auto node = DecodeNode(reader);
+		CheckManifestNode(node);
+		const auto id = Id(record);
+		auto result = nodes.emplace(id, node);
+		if (!result.second && EncodeNode(result.first->second) != record) {
+			Fail("manifest node hash collision");
 		}
 	} else if (kind == "C") {
 		auto commit = DecodeCommit(reader);
@@ -364,7 +437,7 @@ Hash Store::PutChunk(const std::string &bytes) {
 	const auto id = Id(record);
 	const auto it = chunks.find(id);
 	if (it != chunks.end()) {
-		if (it->second != bytes) {
+		if (GetChunk(id) != bytes) {
 			Fail("chunk hash collision");
 		}
 	} else {
@@ -374,7 +447,35 @@ Hash Store::PutChunk(const std::string &bytes) {
 }
 std::string Store::GetChunk(const Hash &id) const {
 	CheckHealthy();
-	return chunks.at(id);
+	const auto &location = chunks.at(id);
+	const auto data = ReadAt(fd, location.offset, location.length);
+	if (Id("B" + data) != id) {
+		Fail("data chunk checksum mismatch");
+	}
+	return data;
+}
+Hash Store::PutManifestNode(const ManifestNode &node) {
+	CheckHealthy();
+	CheckManifestNode(node);
+	const auto record = EncodeNode(node);
+	const auto id = Id(record);
+	const auto it = nodes.find(id);
+	if (it != nodes.end()) {
+		if (EncodeNode(it->second) != record) {
+			Fail("manifest node hash collision");
+		}
+	} else {
+		Append(record);
+	}
+	return id;
+}
+ManifestNode Store::GetManifestNode(const Hash &id) const {
+	CheckHealthy();
+	const auto it = nodes.find(id);
+	if (it == nodes.end()) {
+		Fail("unknown manifest node");
+	}
+	return it->second;
 }
 Hash Store::PutCommit(const Commit &commit) {
 	CheckHealthy();
@@ -416,5 +517,9 @@ size_t Store::ChunkCount() const {
 size_t Store::CommitCount() const {
 	CheckHealthy();
 	return commits.size();
+}
+size_t Store::ManifestNodeCount() const {
+	CheckHealthy();
+	return nodes.size();
 }
 } // namespace duckdb_vcs
