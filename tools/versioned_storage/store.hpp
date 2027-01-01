@@ -52,6 +52,7 @@ class Store {
 public:
 	explicit Store(const std::string &path, StoreAccess access = StoreAccess::READ_WRITE);
 	~Store();
+	StoreAccess Access() const { return access; }
 	Store(const Store &) = delete;
 	Store &operator=(const Store &) = delete;
 

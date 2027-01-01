@@ -5,7 +5,7 @@ endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(duckdb_vcs_history STATIC store.cpp block_manifest.cpp
-  checkpoint_archive.cpp versioned_file_system.cpp)
+  checkpoint_archive.cpp checkpoint_overlay.cpp versioned_file_system.cpp)
 target_include_directories(duckdb_vcs_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
   ${PROJECT_SOURCE_DIR}/src/include)
 target_link_libraries(duckdb_vcs_history PUBLIC duckdb OpenSSL::Crypto)

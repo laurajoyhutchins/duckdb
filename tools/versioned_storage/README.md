@@ -265,3 +265,68 @@ checks direct byte-range reads, concurrent read consistency, both historical
 SQL catalogs and their cross-revision join, and checks that the archive bytes
 and directory remain unchanged. The standalone tests also cover shared
 read-only opening and current WAL-sidecar rejection.
+
+## M2b writable checkpoint overlay (first pass)
+
+`CheckpointOverlay` opens an existing typed checkpoint commit on an exclusive
+writer `Store`. It supports bounded positional reads, unaligned writes, zero
+extension and truncation (but not below the three native headers). Its base
+allocation size is fixed. The native header is mutable in memory and dirty
+blocks are staged in private, temporary, disk-backed scratch slots. A repeated
+partial write reuses a slot; truncation frees slots for reuse and masks the
+removed portion of the immutable base, so a later extension cannot resurrect
+old bytes. No complete database file is restored and no archive objects are
+written during staging. A failed scratch mutation poisons the overlay; discard
+it rather than trying to publish a partial image.
+
+`Seal()` validates native header checksums and geometry, reuses the unchanged
+base manifest, materializes only dirty blocks and zero-filled holes, and stores
+a typed descriptor. `Publish()` additionally checks the expected branch head
+and uses the existing durable commit/ref compare-and-swap protocol. A new
+branch may be created from the base commit. Existing branches must still point
+to that commit. Neither staging nor sealing makes a new branch head visible.
+Unreachable objects left by failed sealing/publication are safe but not yet
+garbage-collected. This is a single-writer, single-threaded prototype; it does
+not permit concurrent native transactions or provide durable scratch recovery.
+
+    make -C tools/versioned_storage test
+    # An independently supplied Python DuckDB 2.x wheel is required:
+    make -C tools/versioned_storage test-overlay-native
+
+The native fixture oracle compares COW range replay against independent
+whole-file capture for 16 KiB and 256 KiB allocation sizes, checks descriptor
+identity and exact restored bytes, and validates SQL rows, catalog and index
+parity. It does not exercise the fork's native writable FileSystem.
+
+### Native checkpoint integration boundary (not implemented)
+
+The future writable file handle must route byte writes and truncates from
+`DatabaseHandle` to this overlay, but a native `Sync()` cannot be treated as a
+version commit or as a no-op: `SingleFileBlockManager::WriteHeader` in
+`src/storage/single_file_block_manager.cpp` syncs data before writing the
+alternate header, then syncs the new header. Both are required native
+ordering boundaries. Scratch in this first pass is intentionally ephemeral.
+
+`SingleFileCheckpointWriter` in `src/storage/checkpoint_manager.cpp` calls
+`WALStartCheckpoint`, writes the new header, and calls `WALFinishCheckpoint`.
+`StorageManager::WALStartCheckpoint` drains durable transactions under the
+commit lock and rotates to a secondary WAL; `WALFinishCheckpoint` can retain
+that secondary WAL as the active WAL if concurrent transactions committed.
+Consequently neither a header write nor WAL rotation alone is a safe Git-like
+publication event. The first native writable implementation must either
+require exclusive quiescence with no remaining WAL, or make the working state
+and WAL durable together and qualify crash recovery. Do not publish a current
+working-tree overlay as a complete user-visible commit merely because a
+checkpoint returned. Native write access remains disabled until the read-path
+qualification and these ordering/recovery contracts are tested.
+
+
+### Branch resolution
+
+    checkpoint_tool resolve archive.dvcs main
+
+This returns a `vcs://archive/<commit>.duckdb` URI pinned to the current typed
+checkpoint commit. A later branch update does not change the returned URI.
+The tool's `resolve`, `inspect`, `read`, `diff`, and `restore` commands now
+open archives read-only. `capture` remains the exclusive writer; read-only
+commands reject incomplete tails without performing recovery.
