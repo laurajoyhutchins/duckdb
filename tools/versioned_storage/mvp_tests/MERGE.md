@@ -14,3 +14,15 @@ protection, schema identity, parent history, dirty refusal and recovery. Add
 unit-level graph tests for multiple merge bases, keyless multi-set ambiguity,
 composite typed keys, all remaining constraints and crash-boundaries as the
 implementation is decomposed. No implementation should publish invalid data.
+
+## Complex ancestry and merge ambiguity
+
+`test_merge_ancestry.py` builds genuine commit DAGs via SQL, with merges
+forming diamonds and crisscross histories. `vcs_merge_bases(left,right)`
+must return all maximal common ancestors (not a timestamp or first-parent
+heuristic); the result is symmetric. Multi-base merge may conservatively
+reject ambiguity with a clean unchanged workspace, or perform a correct
+recursive-base merge. The test accepts neither a random base nor silent
+history loss. Second-parent ancestry is eligible for fast-forward.
+Keyless overlapping duplicate removal must be materialized as a conflict or
+rejected until an explicit, qualified multiset policy exists.
